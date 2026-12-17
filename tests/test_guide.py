@@ -1,3 +1,16 @@
+import pytest
+
+from tests.conftest import signup
+
+
+@pytest.fixture()
+def client(client):
+    """The guide is for signed-in users only, so every test here talks to it
+    as one (tests/test_guide_limits.py covers the signed-out case)."""
+    signup(client, email="guide-user@example.com")
+    return client
+
+
 def test_guide_chat_without_api_key_returns_503(client):
     res = client.post(
         "/api/guide/chat",

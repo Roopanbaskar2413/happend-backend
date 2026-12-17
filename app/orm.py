@@ -84,10 +84,10 @@ class StaySelection(Base):
     """One "Select" click on a stay in the planner flow -- logged pre-signup,
     pre-save, so it captures real referral volume even for the many people
     who browse a plan without ever creating an account. Deliberately its own
-    table rather than a new column on SavedPlan: this codebase has no
-    migration tool (`init_db` only runs `create_all`, which never alters an
-    existing table), so a new table is safe to add but a new column on an
-    already-deployed table is not. Cross-reference with SavedPlan.plan_request_json
+    table rather than a new column on SavedPlan: when this was added the
+    codebase had no migration tool (only `create_all`, which never alters an
+    existing table). Schema changes now go through Alembic (migrations/).
+    Cross-reference with SavedPlan.plan_request_json
     (which already carries stay_id) to see which selections became real trips --
     see scripts/stay_performance.py.
     """
