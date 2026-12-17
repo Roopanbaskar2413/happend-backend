@@ -48,3 +48,8 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY")
 OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "nvidia/nemotron-3-super-120b-a12b:free")
+
+# Shared secret for operational endpoints (e.g. POST /api/saved-plans/check-reminders),
+# sent as the X-Admin-Token header. Unset means those endpoints are switched
+# off entirely (404) rather than left open to anyone.
+ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN")

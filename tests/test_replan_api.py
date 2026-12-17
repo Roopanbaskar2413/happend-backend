@@ -89,3 +89,58 @@ def test_replan_bad_disruption_returns_400(client):
         },
     )
     assert res.status_code == 400
+
+
+# --- Input validation on /plan and /replan (used to be 500s) ----------------
+
+
+def _valid_body(**overrides):
+    body = dict(
+        city="pondicherry", origin_city="Chennai", transport_mode="bus",
+        arrival_date="2026-09-21", arrival_time="07:00",
+        departure_date="2026-09-23", departure_time="20:00",
+        group_type="couple", party_size=2, budget_level="mid", pace="balanced",
+        diet="any", interests=[], has_own_vehicle=True, has_own_stay=True, stay_id=None,
+    )
+    body.update(overrides)
+    return body
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"arrival_date": "not-a-date"},
+        {"departure_date": "2026-09-01"},  # before arrival
+        {"arrival_time": "99:99"},  # used to return 200 with an empty first day
+        {"departure_time": "7pm"},
+        {"departure_date": "2030-12-31"},  # multi-year trip: ~2 MB response before the cap
+    ],
+)
+def test_plan_rejects_bad_input_with_422(client, overrides):
+    res = client.post("/api/plan", json=_valid_body(**overrides))
+    assert res.status_code == 422, res.text
+
+
+def test_plan_accepts_a_trip_at_the_length_cap(client):
+    from app.engine.models import MAX_TRIP_DAYS
+
+    res = client.post("/api/plan", json=_valid_body(arrival_date="2026-09-01", departure_date=f"2026-09-{MAX_TRIP_DAYS:02d}"))
+    assert res.status_code == 200
+    assert len(res.json()["days"]) == MAX_TRIP_DAYS
+
+
+def test_replan_rejects_malformed_now_time(client):
+    plan_request, itinerary = make_plan_request(client)
+    res = client.post(
+        "/api/replan",
+        json={
+            "city": "pondicherry",
+            "itinerary": itinerary,
+            "plan_request": plan_request,
+            "disruption": {"type": "running_late", "day_index": 0, "now_time": "xx"},
+        },
+    )
+    assert res.status_code == 422

@@ -6,11 +6,47 @@ No FastAPI or database imports belong in this module or anywhere else under
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 TIME_WINDOW_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$")
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+# Longest trip /api/plan will build. Without a cap, a far-off departure date
+# makes the engine plan years of days in one request (a 4-year trip came back
+# as a ~2 MB response) -- an easy way to tie up the server.
+MAX_TRIP_DAYS = 30
+
+
+def check_hhmm(value: str) -> str:
+    """A 24-hour "HH:MM" time, 00:00-23:59. Anything else would otherwise be
+    split and summed into nonsense minutes deep in the engine (e.g. "99:99"
+    silently produced an empty day) or crash with a 500."""
+    if not TIME_RE.match(value):
+        raise ValueError(f"time must be HH:MM (00:00-23:59), got {value!r}")
+    return value
+
+
+def check_iso_date(value: str) -> str:
+    try:
+        date.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"date must be YYYY-MM-DD, got {value!r}")
+    return value
+
+
+def check_link(value: Optional[str]) -> Optional[str]:
+    """Only plain web links may be stored and later rendered as <a href>.
+    Itineraries are client-editable (owners and approved editors PUT them
+    back), so without this a "javascript:" URL could be saved and would run
+    in whoever clicks it."""
+    if value is None or value == "":
+        return value
+    if not re.match(r"^https?://", value, re.IGNORECASE):
+        raise ValueError("links must start with http:// or https://")
+    return value
 
 Category = Literal[
     "beach", "heritage", "spiritual", "museum", "park", "market",
@@ -187,6 +223,19 @@ class PlanRequest(BaseModel):
     has_own_stay: bool  # true if arranging their own accommodation, independent of stay_id
     stay_id: Optional[str] = None  # chosen from the catalog's stays; None if undecided/own arrangement
 
+    _check_dates = field_validator("arrival_date", "departure_date")(check_iso_date)
+    _check_times = field_validator("arrival_time", "departure_time")(check_hhmm)
+
+    @model_validator(mode="after")
+    def _check_trip_range(self) -> "PlanRequest":
+        arrival = date.fromisoformat(self.arrival_date)
+        departure = date.fromisoformat(self.departure_date)
+        if departure < arrival:
+            raise ValueError("departure_date can't be before arrival_date")
+        if (departure - arrival).days + 1 > MAX_TRIP_DAYS:
+            raise ValueError(f"trips can be at most {MAX_TRIP_DAYS} days long")
+        return self
+
 
 ItemKind = Literal["travel", "place", "meal", "transfer", "checkin", "checkout", "free"]
 ItemStatus = Literal["planned", "done", "skipped", "dropped"]
@@ -207,6 +256,8 @@ class ItineraryItem(BaseModel):
     locked: bool = False
     status: ItemStatus = "planned"
     warning: Optional[str] = None
+
+    _check_links = field_validator("booking_url", "map_url")(check_link)
 
 
 class DayPlan(BaseModel):

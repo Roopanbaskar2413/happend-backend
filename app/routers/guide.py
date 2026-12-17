@@ -801,7 +801,15 @@ def guide_chat(request: Request, body: GuideRequest):
                 except errors.APIError as exc:
                     logger.warning("guide: %s/%s failed (%s), trying next", provider, model, exc)
                     continue
-                candidate_content = response.candidates[0].content
+                # An empty candidate list (e.g. the prompt or reply was
+                # safety-blocked) or a candidate with no content is a failed
+                # answer like any other -- move on to the next model instead
+                # of indexing into nothing, which used to raise past this
+                # loop and skip every remaining provider.
+                candidate_content = response.candidates[0].content if response.candidates else None
+                if candidate_content is None:
+                    logger.warning("guide: %s/%s returned no candidate content, trying next", provider, model)
+                    continue
                 usage = response.usage_metadata
                 prompt_tokens = getattr(usage, "prompt_token_count", None)
                 candidates_tokens = getattr(usage, "candidates_token_count", None)

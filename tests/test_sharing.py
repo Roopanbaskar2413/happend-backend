@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
 from app.main import app
-from tests.conftest import signup
+from tests.conftest import signup, verify_email
 
 SAMPLE_PLAN = {
     "city": "pondicherry",
@@ -10,6 +10,8 @@ SAMPLE_PLAN = {
     "itinerary": {"days": [{"date": "2026-10-01", "weekday": 3, "items": []}]},
     "plan_request": {"origin_city": "Chennai"},
 }
+
+EDITED = {"days": [{"date": "2026-10-01", "weekday": 3, "items": [], "edited_by": "friend"}]}
 
 
 def _owner_and_friend(client):
@@ -20,6 +22,7 @@ def _owner_and_friend(client):
     friend = TestClient(app)
     friend.__enter__()
     signup(friend, email="friend@example.com")
+    verify_email(client, "friend@example.com")
     return plan, friend
 
 
@@ -60,11 +63,11 @@ def test_viewer_cannot_edit_until_approved(client):
         assert approve.status_code == 200
         assert approve.json()["role"] == "editor"
 
-        allowed = friend.put(f"/api/saved-plans/{plan['id']}", json={"itinerary": {"days": [{"date": "edited"}]}})
+        allowed = friend.put(f"/api/saved-plans/{plan['id']}", json={"itinerary": EDITED})
         assert allowed.status_code == 200
 
         owner_view = client.get(f"/api/saved-plans/{plan['id']}").json()
-        assert owner_view["itinerary"] == {"days": [{"date": "edited"}]}
+        assert owner_view["itinerary"] == EDITED
     finally:
         friend.__exit__(None, None, None)
 
@@ -125,3 +128,29 @@ def test_only_owner_can_share(client):
         assert res.status_code == 404  # friend doesn't own the plan
     finally:
         friend.__exit__(None, None, None)
+
+
+def test_unverified_account_cannot_claim_a_share(client):
+    """A share is matched by email, and anyone can sign up with any address.
+    Without a verified inbox, signing up as the invited email first must not
+    unlock the plan (this used to return 200 with the full itinerary)."""
+    signup(client, email="owner@example.com")
+    plan = client.post("/api/saved-plans", json=SAMPLE_PLAN).json()
+    client.post(f"/api/saved-plans/{plan['id']}/shares", json={"email": "invitee@example.com"})
+
+    squatter = TestClient(app)
+    squatter.__enter__()
+    try:
+        signup(squatter, email="invitee@example.com")  # never verifies
+        assert squatter.get(f"/api/saved-plans/{plan['id']}").status_code == 403
+        assert squatter.post(f"/api/saved-plans/{plan['id']}/request-edit").status_code == 403
+        assert squatter.put(
+            f"/api/saved-plans/{plan['id']}", json={"itinerary": {"days": []}}
+        ).status_code == 403
+        assert squatter.get("/api/shared-with-me").json() == []
+
+        # Once the inbox is proven, the same share works as intended.
+        verify_email(client, "invitee@example.com")
+        assert squatter.get(f"/api/saved-plans/{plan['id']}").status_code == 200
+    finally:
+        squatter.__exit__(None, None, None)

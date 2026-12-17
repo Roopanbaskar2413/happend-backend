@@ -418,3 +418,45 @@ def test_guide_chat_rejects_unknown_city(client, monkeypatch):
         },
     )
     assert res.status_code == 404
+
+
+def test_guide_tries_next_model_when_gemini_returns_no_candidates(client, monkeypatch):
+    """A safety-blocked or empty Gemini response has no candidates. That used
+    to raise IndexError, which skipped every remaining model in the chain and
+    went straight to the canned "swamped" reply."""
+    from google.genai import types
+
+    from app.routers import guide as guide_module
+
+    call_log = []
+
+    class _FakeModels:
+        def generate_content(self, *, model, **kwargs):
+            call_log.append(model)
+            if len(call_log) == 1:
+                return types.GenerateContentResponse(candidates=[])
+            return types.GenerateContentResponse(
+                candidates=[types.Candidate(content=types.Content(role="model", parts=[types.Part(text="Got it!")]))]
+            )
+
+    class _FakeClient:
+        def __init__(self, api_key=None):
+            self.models = _FakeModels()
+
+    monkeypatch.setattr(guide_module, "GEMINI_API_KEY", "fake-key-for-test")
+    monkeypatch.setattr(guide_module, "Client", _FakeClient)
+    monkeypatch.setattr(guide_module, "_model_cooldowns", {})
+    monkeypatch.setattr(guide_module, "GROQ_API_KEY", None)
+    monkeypatch.setattr(guide_module, "OPENROUTER_API_KEY", None)
+
+    res = client.post(
+        "/api/guide/chat",
+        json={
+            "city": "pondicherry",
+            "day": {"weekday": 0, "items": []},
+            "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["reply"] == "Got it!"
+    assert len(call_log) == 2

@@ -88,6 +88,16 @@ def delete_memory_cascade(db: DbSession, memory: Memory) -> None:
     db.commit()
 
 
+def _trip_has_started(arrival_date: str | None) -> bool:
+    # Plans saved before dates were validated can hold a malformed date --
+    # treat that as "not started yet" (the owner can still mark the trip
+    # completed) instead of crashing the request with a 500.
+    try:
+        return bool(arrival_date) and date.fromisoformat(arrival_date) <= date.today()
+    except ValueError:
+        return False
+
+
 @router.post("/memories", response_model=MemoryOut)
 def create_memory(
     request: CreateMemoryRequest, db: DbSession = Depends(get_db), user: User = Depends(require_user)
@@ -95,7 +105,7 @@ def create_memory(
     plan = db.get(SavedPlan, request.saved_plan_id)
     if plan is None or plan.user_id != user.id:
         raise HTTPException(status_code=404, detail="saved plan not found")
-    trip_started = plan.arrival_date and date.fromisoformat(plan.arrival_date) <= date.today()
+    trip_started = _trip_has_started(plan.arrival_date)
     if plan.status != "completed" and not trip_started:
         raise HTTPException(
             status_code=400, detail="wait until your trip starts before adding a memory"

@@ -1,4 +1,4 @@
-from tests.conftest import signup
+from tests.conftest import signup, item
 
 SAMPLE_PLAN = {
     "city": "pondicherry",
@@ -43,7 +43,7 @@ def test_update_plan_requires_edit_permission(client):
     signup(client, email="owner2@example.com")
     saved = client.post("/api/saved-plans", json=SAMPLE_PLAN).json()
 
-    new_itinerary = {"days": [{"date": "2026-10-01", "weekday": 3, "items": [{"id": "x"}]}]}
+    new_itinerary = {"days": [{"date": "2026-10-01", "weekday": 3, "items": [item("x")]}]}
     res = client.put(f"/api/saved-plans/{saved['id']}", json={"itinerary": new_itinerary})
     assert res.status_code == 200
     assert res.json()["id"] == saved["id"]
@@ -89,3 +89,90 @@ def test_delete_plan_with_a_memory_does_not_fail(client):
     res = client.delete(f"/api/saved-plans/{saved['id']}")
     assert res.status_code == 200
     assert client.get(f"/api/memories/{memory['id']}").status_code == 404
+
+
+# --- Input validation and the admin endpoint --------------------------------
+
+
+def test_check_reminders_is_off_without_an_admin_token(client, monkeypatch):
+    from app.routers import saved_plans as saved_plans_module
+
+    monkeypatch.setattr(saved_plans_module, "ADMIN_TOKEN", None)
+    assert client.post("/api/saved-plans/check-reminders").status_code == 404
+
+
+def test_check_reminders_needs_the_right_admin_token(client, monkeypatch):
+    from app.routers import saved_plans as saved_plans_module
+
+    monkeypatch.setattr(saved_plans_module, "ADMIN_TOKEN", "s3cret-token")
+    assert client.post("/api/saved-plans/check-reminders").status_code == 401
+    wrong = client.post("/api/saved-plans/check-reminders", headers={"X-Admin-Token": "nope"})
+    assert wrong.status_code == 401
+    right = client.post("/api/saved-plans/check-reminders", headers={"X-Admin-Token": "s3cret-token"})
+    assert right.status_code == 200
+    assert right.json() == {"reminders_sent": 0}
+
+
+def test_save_rejects_malformed_dates(client):
+    signup(client)
+    res = client.post("/api/saved-plans", json=dict(SAMPLE_PLAN, arrival_date="garbage"))
+    assert res.status_code == 422
+
+
+def test_save_rejects_departure_before_arrival(client):
+    signup(client)
+    res = client.post(
+        "/api/saved-plans", json=dict(SAMPLE_PLAN, arrival_date="2026-10-05", departure_date="2026-10-01")
+    )
+    assert res.status_code == 422
+
+
+def test_save_rejects_an_itinerary_that_isnt_one(client):
+    signup(client)
+    res = client.post("/api/saved-plans", json=dict(SAMPLE_PLAN, itinerary={"days": [{"date": "x"}]}))
+    assert res.status_code == 422
+
+
+def test_save_and_update_reject_javascript_links(client):
+    """Itineraries come back from the client and their links are rendered as
+    <a href>, so a "javascript:" link would run in whoever clicks it."""
+    signup(client)
+    evil = {
+        "days": [
+            {
+                "date": "2026-10-01",
+                "weekday": 3,
+                "items": [item("x", booking_url="javascript:alert(document.cookie)")],
+            }
+        ]
+    }
+    assert client.post("/api/saved-plans", json=dict(SAMPLE_PLAN, itinerary=evil)).status_code == 422
+
+    saved = client.post("/api/saved-plans", json=SAMPLE_PLAN).json()
+    assert client.put(f"/api/saved-plans/{saved['id']}", json={"itinerary": evil}).status_code == 422
+
+    fine = {"days": [{"date": "2026-10-01", "weekday": 3, "items": [item("x", map_url="https://maps.google.com/?q=1,2")]}]}
+    assert client.put(f"/api/saved-plans/{saved['id']}", json={"itinerary": fine}).status_code == 200
+
+
+def test_memory_on_a_legacy_bad_date_plan_does_not_crash(client):
+    """Plans saved before date validation existed can hold a malformed date;
+    "Add memory" on one used to 500."""
+    from app.orm import SavedPlan
+
+    user = signup(client)
+    db = client.db_session_factory()
+    try:
+        legacy = SavedPlan(
+            user_id=user["id"], email=user["email"], city="pondicherry",
+            arrival_date="garbage", departure_date="garbage",
+            itinerary_json={"days": []}, plan_request_json={},
+        )
+        db.add(legacy)
+        db.commit()
+        plan_id = legacy.id
+    finally:
+        db.close()
+
+    res = client.post("/api/memories", json={"saved_plan_id": plan_id})
+    assert res.status_code == 400  # "wait until your trip starts", not a crash
