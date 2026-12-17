@@ -19,7 +19,7 @@ pytest                                    # run the test suite
 uvicorn app.main:app --reload             # run the API
 ```
 
-No database setup step is needed — `init_db()` runs on startup and creates tables via SQLAlchemy's `create_all()`. There's no migration framework; schema changes need new tables, not altered columns on existing ones.
+No database setup step is needed: on startup the app runs its Alembic migrations (`migrations/`), which build an empty database or bring an existing one up to date. To change the schema, edit `app/orm.py`, then run `alembic revision --autogenerate -m "what changed"` and commit the new file in `migrations/versions/`. `tests/test_migrations.py` fails if the models and the migrations ever disagree.
 
 ### Environment variables
 
@@ -36,6 +36,17 @@ Everything below is optional in the sense that the app starts without it — the
 | `FRONTEND_URL` | Where emailed verify/reset links point. |
 | `CORS_ORIGINS` | Comma-separated allowed origins. |
 | `COOKIE_SECURE` / `COOKIE_SAMESITE` | Cookie flags — need adjusting if frontend and backend aren't on the same origin. |
+| `ADMIN_TOKEN` | Shared secret for admin endpoints (`X-Admin-Token` header). Without it, those endpoints return 404. |
+| `CLIENT_IP_HEADER` / `TRUSTED_PROXY_HOPS` | Where rate limits read the visitor's IP behind a proxy. On Render (`RENDER=true`) they default to `CF-Connecting-IP` and 1 hop. Check with `GET /api/health/client-ip`. |
+| `HEALTH_DB_CHECK_TTL_SECONDS` | How long a successful database check in `/api/health` is reused (default 600). |
+
+## Running in production
+
+- **Health check:** `GET /api/health` runs `SELECT 1` against the database and returns 503 if it fails. Render's health check and the CI deploy job both use it. It also reports the running commit.
+- **Deploys:** the CI deploy job calls Render's deploy hook, then waits (`scripts/wait_for_deploy.py`) until `/api/health` is healthy on the commit just pushed. A deploy that doesn't build, doesn't start or can't reach the database fails the job instead of showing green.
+- **Request IDs:** every response has an `X-Request-ID` header, and every log line during that request carries the same id. Unhandled errors return `{"detail": "internal server error", "request_id": ...}`, so a user's error can be matched to its log lines.
+- **Rate limits:** keyed on the real client IP behind Render's proxy (never the client-supplied left end of `X-Forwarded-For`). The AI Guide is limited per account instead: 30 messages an hour and 150 a day.
+- **AI Guide limits:** signed-in users only; a message can be at most 2,000 characters and a conversation at most 60 turns.
 
 ## AI Guide reliability work
 

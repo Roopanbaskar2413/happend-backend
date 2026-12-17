@@ -48,9 +48,12 @@ class Base(DeclarativeBase):
 
 
 def init_db():
-    from app import orm  # noqa: F401  (registers models on Base before create_all)
+    """Brings the schema up to date with Alembic (see app/migrations_runner.py).
+    Used to be a bare `create_all()`, which can add a new table but can never
+    add a column to a table that already exists in production."""
+    from app.migrations_runner import run_migrations
 
-    Base.metadata.create_all(bind=engine)
+    run_migrations(engine)
 
 
 def get_db():

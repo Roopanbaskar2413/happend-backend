@@ -11,6 +11,7 @@ from app.config import CORS_ORIGINS
 from app.db import SessionLocal, init_db
 from app.limiter import limiter
 from app.reminders import send_due_reminders
+from app.request_context import REQUEST_ID_HEADER, RequestIdMiddleware, install_log_record_factory
 from app.routers import (
     amenities,
     auth,
@@ -29,7 +30,8 @@ from app.routers import (
     travel,
 )
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+install_log_record_factory()
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s [%(request_id)s] %(message)s")
 logger = logging.getLogger("reminders")
 REMINDER_CHECK_INTERVAL_SECONDS = 3600  # once an hour is plenty for a "days before" reminder
 
@@ -70,12 +72,17 @@ app = FastAPI(title="Happend API", lifespan=lifespan)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
+# Added before CORS so CORS wraps it: even the JSON 500 this middleware
+# returns for an unhandled error gets CORS headers, so the browser can read
+# the request id out of it.
+app.add_middleware(RequestIdMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[REQUEST_ID_HEADER],
 )
 
 app.include_router(auth.router, prefix="/api")

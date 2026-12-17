@@ -18,3 +18,4 @@ app.db
 # app/data/<city>/embeddings.npz, which IS committed -- the Guide needs it at runtime).
 tests/evals/rag/catalog_embeddings.npz
 tests/evals/rag/catalog_items.json
+.coverage

@@ -17,9 +17,10 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from google.genai import Client, errors, types
 
+from app.auth_deps import get_current_user
 from app.config import (
     GEMINI_API_KEY,
     GEMINI_MODEL,
@@ -31,7 +32,8 @@ from app.config import (
 from app.engine import semantic_search
 from app.engine.catalog import DATA_DIR, CityNotAvailable, load_catalog
 from app.engine.engine import time_to_minutes
-from app.limiter import limiter
+from app.limiter import limiter, user_or_ip_key
+from app.orm import User
 from app.schemas import (
     GuideRequest,
     GuideResponse,
@@ -733,9 +735,47 @@ def _find_open_after(catalog, weekday: int, time_str: str) -> dict[str, list[dic
     return {"attractions": attractions, "restaurants": restaurants}
 
 
+# Every guide message is a paid LLM call (or a slice of a free-tier quota
+# shared by all users), so the guide is for signed-in users only, each with
+# their own budget, and a single request can't be made arbitrarily large.
+MAX_USER_MESSAGE_CHARS = 2000
+MAX_CONVERSATION_TURNS = 60
+MAX_CONVERSATION_BYTES = 150_000
+MAX_DAY_ITEMS = 60
+GUIDE_RATE_LIMIT = "30/hour;150/day"
+
+
+def _guide_user(request: Request, user: User | None = Depends(get_current_user)) -> User:
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sign in to chat with the AI guide.")
+    # Read by user_or_ip_key, so the rate limit counts per account, not per IP.
+    request.state.rate_limit_user_id = user.id
+    return user
+
+
+def _enforce_size_limits(body: GuideRequest) -> None:
+    if len(body.contents) > MAX_CONVERSATION_TURNS:
+        raise HTTPException(status_code=413, detail="This chat has got too long. Start a new chat to keep going.")
+    if len(body.day.items) > MAX_DAY_ITEMS:
+        raise HTTPException(status_code=413, detail="That day has too many stops for the guide to read.")
+    if len(json.dumps(body.contents)) > MAX_CONVERSATION_BYTES:
+        raise HTTPException(status_code=413, detail="This chat has got too long. Start a new chat to keep going.")
+    for turn in body.contents:
+        if turn.get("role") != "user":
+            continue
+        for part in turn.get("parts") or []:
+            text = part.get("text") if isinstance(part, dict) else None
+            if isinstance(text, str) and len(text) > MAX_USER_MESSAGE_CHARS:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"That message is too long. Keep it under {MAX_USER_MESSAGE_CHARS} characters.",
+                )
+
+
 @router.post("/guide/chat", response_model=GuideResponse)
-@limiter.limit("30/hour")
-def guide_chat(request: Request, body: GuideRequest):
+@limiter.limit(GUIDE_RATE_LIMIT, key_func=user_or_ip_key)
+def guide_chat(request: Request, body: GuideRequest, user: User = Depends(_guide_user)):
+    _enforce_size_limits(body)
     if not GEMINI_API_KEY:
         raise HTTPException(status_code=503, detail="the AI guide isn't configured yet")
 

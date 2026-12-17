@@ -25,5 +25,15 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Trigger Render deploy
         run: curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK_URL }}"
+      # The hook only says the deploy was requested. This waits until
+      # /api/health answers 200 (database reachable) from the commit just
+      # pushed, and fails the job if it never does -- so a deploy that
+      # doesn't build, doesn't start or can't reach the database shows red.
+      - name: Wait for the new version to pass its health check
+        run: >
+          python3 scripts/wait_for_deploy.py
+          --url "${{ vars.HEALTH_URL || 'https://happend-backend.onrender.com/api/health' }}"
+          --commit "${{ github.sha }}"
