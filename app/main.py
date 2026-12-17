@@ -34,15 +34,27 @@ logger = logging.getLogger("reminders")
 REMINDER_CHECK_INTERVAL_SECONDS = 3600  # once an hour is plenty for a "days before" reminder
 
 
+def _run_reminder_check() -> int:
+    db = SessionLocal()
+    try:
+        return send_due_reminders(db)
+    finally:
+        db.close()
+
+
 async def _reminder_loop():
     while True:
-        db = SessionLocal()
         try:
-            sent = send_due_reminders(db)
+            # Blocking DB work runs in a worker thread so it never stalls the
+            # event loop that's serving requests.
+            sent = await asyncio.to_thread(_run_reminder_check)
             if sent:
                 logger.info("reminder loop: sent %d reminder(s)", sent)
-        finally:
-            db.close()
+        except Exception:  # noqa: BLE001
+            # One bad run (a dropped DB connection, a provider error) must not
+            # end the loop -- an uncaught exception here used to kill the task
+            # silently, and no reminder went out again until the next restart.
+            logger.exception("reminder loop: check failed, retrying next interval")
         await asyncio.sleep(REMINDER_CHECK_INTERVAL_SECONDS)
 
 

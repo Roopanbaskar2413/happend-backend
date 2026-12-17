@@ -1,8 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException
+import secrets
+
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DbSession
 
 from app.auth_deps import require_user
+from app.config import ADMIN_TOKEN
 from app.db import get_db
 from app.orm import Memory, PlanShare, SavedPlan, User
 from app.reminders import send_due_reminders
@@ -34,6 +37,23 @@ def _find_share(db: DbSession, plan_id: str, email: str) -> PlanShare | None:
         PlanShare.saved_plan_id == plan_id, PlanShare.shared_with_email == email.lower()
     )
     return db.scalars(stmt).first()
+
+
+def _share_for(db: DbSession, plan_id: str, user: User) -> PlanShare | None:
+    """The share that gives `user` access to a plan, if any.
+
+    Shares are matched by email so an owner can share with someone who hasn't
+    signed up yet. That only stays safe if the account claiming the share has
+    proven it owns that inbox -- otherwise anyone could sign up as the
+    invited address first and read (or request edit access to) the plan.
+    So a share only resolves for a verified email.
+    """
+    share = _find_share(db, plan_id, user.email)
+    if share is not None and not user.email_verified:
+        raise HTTPException(
+            status_code=403, detail="verify your email to open plans shared with you"
+        )
+    return share
 
 
 @router.post("/saved-plans", response_model=SavedPlanOut)
@@ -68,7 +88,7 @@ def get_saved_plan(plan_id: str, db: DbSession = Depends(get_db), user: User = D
         raise HTTPException(status_code=404, detail="saved plan not found")
 
     is_owner = plan.user_id == user.id
-    share = None if is_owner else _find_share(db, plan_id, user.email)
+    share = None if is_owner else _share_for(db, plan_id, user)
     if not is_owner and share is None:
         raise HTTPException(status_code=404, detail="saved plan not found")
 
@@ -102,7 +122,7 @@ def update_saved_plan(
 
     is_owner = plan.user_id == user.id
     if not is_owner:
-        share = _find_share(db, plan_id, user.email)
+        share = _share_for(db, plan_id, user)
         if share is None or share.role != "editor":
             raise HTTPException(status_code=403, detail="you don't have edit access to this plan")
 
@@ -151,10 +171,17 @@ def delete_saved_plan(plan_id: str, db: DbSession = Depends(get_db), user: User 
 
 
 @router.post("/saved-plans/check-reminders")
-def check_reminders(db: DbSession = Depends(get_db)):
+def check_reminders(
+    db: DbSession = Depends(get_db), x_admin_token: str | None = Header(default=None)
+):
     """Manual trigger for the same check the background loop runs periodically —
     useful for testing without waiting for the interval. Not user-scoped — it's
-    an operational/admin action, not something an end user calls."""
+    an operational/admin action, so it needs the ADMIN_TOKEN shared secret, and
+    doesn't exist at all (404) when no token is configured."""
+    if not ADMIN_TOKEN:
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not x_admin_token or not secrets.compare_digest(x_admin_token, ADMIN_TOKEN):
+        raise HTTPException(status_code=401, detail="admin token required")
     sent = send_due_reminders(db)
     return {"reminders_sent": sent}
 
@@ -239,7 +266,7 @@ def request_edit(plan_id: str, db: DbSession = Depends(get_db), user: User = Dep
     plan = db.get(SavedPlan, plan_id)
     if plan is None:
         raise HTTPException(status_code=404, detail="saved plan not found")
-    share = _find_share(db, plan_id, user.email)
+    share = _share_for(db, plan_id, user)
     if share is None:
         raise HTTPException(status_code=404, detail="this plan isn't shared with you")
     if share.role == "editor":
@@ -251,6 +278,10 @@ def request_edit(plan_id: str, db: DbSession = Depends(get_db), user: User = Dep
 
 @router.get("/shared-with-me", response_model=list[SharedPlanOut])
 def shared_with_me(db: DbSession = Depends(get_db), user: User = Depends(require_user)):
+    if not user.email_verified:
+        # Same rule as _share_for: an unverified account hasn't proven it owns
+        # this address, so it doesn't see what was shared with it yet.
+        return []
     stmt = select(PlanShare).where(PlanShare.shared_with_email == user.email)
     shares = list(db.scalars(stmt))
     out = []

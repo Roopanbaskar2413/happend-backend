@@ -62,3 +62,30 @@ def signup(client, email="tester@example.com", password="correcthorse123"):
     res = client.post("/api/auth/signup", json={"email": email, "password": password})
     assert res.status_code == 200, res.text
     return res.json()
+
+
+def verify_email(client, email):
+    """Marks `email` verified the same way a real user does: by posting the
+    token from their verification email. `client` must be the fixture client
+    (it carries the test DB's session factory); any client can post the token."""
+    from app.orm import EmailToken, User
+
+    db = client.db_session_factory()
+    try:
+        user = db.query(User).filter(User.email == email).one()
+        token = (
+            db.query(EmailToken)
+            .filter(EmailToken.user_id == user.id, EmailToken.purpose == "verify")
+            .order_by(EmailToken.created_at.desc())
+            .first()
+        )
+        token_id = token.id
+    finally:
+        db.close()
+    res = client.post("/api/auth/verify-email", json={"token": token_id})
+    assert res.status_code == 200, res.text
+
+
+def item(item_id, start="10:00", end="11:00", **extra):
+    """A minimal but valid itinerary item, as the engine/frontend produce."""
+    return {"id": item_id, "start": start, "end": end, "kind": "place", "title": item_id, **extra}

@@ -2,21 +2,29 @@ import io
 
 from PIL import Image
 
+from datetime import date, timedelta
+
 from app import storage
 from tests.conftest import signup
 
+# Relative to today, not fixed calendar dates: a hard-coded "2026-10-01"
+# trip was in the future when written and silently turned into a past trip
+# once that date came, flipping test_create_memory_requires_completed_trip.
+FUTURE = date.today() + timedelta(days=30)
+PAST = date.today() - timedelta(days=30)
+
 SAMPLE_PLAN = {
     "city": "pondicherry",
-    "arrival_date": "2026-10-01",
-    "departure_date": "2026-10-03",
+    "arrival_date": FUTURE.isoformat(),
+    "departure_date": (FUTURE + timedelta(days=2)).isoformat(),
     "itinerary": {
         "days": [
             {
-                "date": "2026-10-01",
-                "weekday": 3,
+                "date": FUTURE.isoformat(),
+                "weekday": FUTURE.weekday(),
                 "items": [
-                    {"id": "i1", "kind": "place", "status": "done", "cost_pp": 100, "title": "Museum"},
-                    {"id": "i2", "kind": "place", "status": "skipped", "cost_pp": 50, "title": "Skipped"},
+                    {"id": "i1", "start": "10:00", "end": "11:00", "kind": "place", "status": "done", "cost_pp": 100, "title": "Museum"},
+                    {"id": "i2", "start": "12:00", "end": "13:00", "kind": "place", "status": "skipped", "cost_pp": 50, "title": "Skipped"},
                 ],
             }
         ]
@@ -60,7 +68,9 @@ def test_create_memory_requires_completed_trip(client):
 
 def test_create_memory_allowed_once_trip_has_started(client):
     signup(client)
-    started_plan = dict(SAMPLE_PLAN, arrival_date="2026-09-01", departure_date="2026-09-03")
+    started_plan = dict(
+        SAMPLE_PLAN, arrival_date=PAST.isoformat(), departure_date=(PAST + timedelta(days=2)).isoformat()
+    )
     plan = client.post("/api/saved-plans", json=started_plan).json()
     res = client.post("/api/memories", json={"saved_plan_id": plan["id"]})
     assert res.status_code == 200, res.text

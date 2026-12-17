@@ -13,12 +13,12 @@ from __future__ import annotations
 import itertools
 from typing import Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from app.engine import engine as eng
 from app.engine import semantic_search
 from app.engine.catalog import DATA_DIR
-from app.engine.models import Catalog, DayPlan, Itinerary, ItineraryItem, PlanRequest
+from app.engine.models import Catalog, DayPlan, Itinerary, ItineraryItem, PlanRequest, check_hhmm
 from app.engine.scoring import DAILY_BUDGET
 
 DisruptionType = Literal["running_late", "weather", "closed", "skip", "extend", "add", "energy"]
@@ -34,6 +34,11 @@ class Disruption(BaseModel):
     weather: Optional[Literal["rain", "heat"]] = None  # required for weather
     extend_minutes: Optional[int] = None  # required for extend
     place_id: Optional[str] = None  # required for add
+
+    @field_validator("now_time")
+    @classmethod
+    def _check_now_time(cls, value: Optional[str]) -> Optional[str]:
+        return value if value is None else check_hhmm(value)
 
 
 class Change(BaseModel):
